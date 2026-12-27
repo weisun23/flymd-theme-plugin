@@ -11,7 +11,8 @@ const STYLE_TAG_ID = 'flymd-theme-plugin-injected'
 const STORAGE_KEY_INDEX = 'themesIndex'        // { id: { name, author, version, description, source } }
 const STORAGE_KEY_CURRENT = 'currentThemeId'   // 当前应用的主题 id
 
-const META_KEYS = ['id', 'name', 'author', 'version', 'description', 'main']
+const STORAGE_KEY_LIBRARY = 'themeLibraryDir'   // 用户明确选定的本地主题库
+const META_KEYS = ['id', 'name', 'author', 'version', 'description', 'category', 'main']
 
 // 主题数据根目录（在 activate 时填充）
 let THEMES_ROOT = ''
@@ -108,7 +109,7 @@ function relativeFile(path) {
 // 把元数据写回 css 头部（用于把单文件主题统一规范化）
 function buildHeaderComment(meta) {
   const lines = []
-  for (const k of ['id', 'name', 'author', 'version', 'description']) {
+  for (const k of ['id', 'name', 'author', 'version', 'category', 'description']) {
     if (meta[k]) lines.push('/* @' + k + ' ' + String(meta[k]).replace(/\*\//g, '* /') + ' */')
   }
   return lines.length ? lines.join('\n') + '\n' : ''
@@ -162,7 +163,9 @@ async function fetchText(url) {
 async function fetchTextWithStatus(url) {
   try {
     if (!CTX || !CTX.http) return { text: null, status: 0, error: 'http API 不可用' }
-    const resp = await CTX.http.fetch(url, { method: 'GET' })
+    // 避免网络阻塞时窗口长期停在导入状态，用户可在超时后重试。
+    const signal = typeof globalThis.AbortSignal?.timeout === 'function' ? AbortSignal.timeout(15000) : undefined
+    const resp = await CTX.http.fetch(url, { method: 'GET', signal })
     if (!resp) return { text: null, status: 0, error: 'no response' }
     const status = resp.status || resp.statusCode || 0
     const ok = resp.ok !== undefined ? resp.ok : (status >= 200 && status < 300)
@@ -177,7 +180,8 @@ async function fetchTextWithStatus(url) {
     if (text == null) return { text: null, status, error: 'no text content' }
     return { text, status, error: null }
   } catch (e) {
-    return { text: null, status: 0, error: e && e.message ? e.message : String(e) }
+    const error = ['TimeoutError', 'AbortError'].includes(e?.name) ? '下载超时，请稍后重试' : e?.message || String(e)
+    return { text: null, status: 0, error }
   }
 }
 
@@ -248,15 +252,32 @@ function cssAssets(cssText) {
   return assets
 }
 
-/** 老主题继续读取相对资源。预览和另存副本用内联资源，切换原主题后副本仍独立可用。 */
+/** 仅收集包内的相对图片和字体。在线主题内联后可离线使用，本地主题另存副本后也不依赖原目录。 */
 async function inlineCssAssets(cssText, sourceDir) {
+  const remote = /^https?:\/\//i.test(sourceDir)
+  let total = 0
   for (const [rel, tokens] of cssAssets(cssText)) {
-    const file = joinPath(sourceDir, rel)
-    if (!(await pathExists(file))) {
-      console.warn('[主题管理器] 找不到主题资源', rel)
-      continue
+    let bytes
+    if (remote) {
+      // cssAssets 已拒绝越界路径。按段编码，保证远程下载始终限定在样式文件的同一目录下。
+      const url = new URL(rel.split('/').map(encodeURIComponent).join('/'), sourceDir)
+      const signal = typeof globalThis.AbortSignal?.timeout === 'function' ? AbortSignal.timeout(30000) : undefined
+      const response = await CTX.http.fetch(url.href, { method: 'GET', signal })
+      if (!response?.ok) throw new Error('主题资源下载失败：' + rel + '（HTTP ' + (response?.status || 0) + '）')
+      const size = Number(response.headers?.get('content-length'))
+      if (total + size > 24 * 1024 * 1024) throw new Error('在线主题资源超过 24 MB，请下载后从本地安装')
+      bytes = new Uint8Array(await response.arrayBuffer())
+      if (!bytes.length) throw new Error('主题资源内容为空：' + rel)
+      total += bytes.length
+      if (total > 24 * 1024 * 1024) throw new Error('在线主题资源超过 24 MB，请下载后从本地安装')
+    } else {
+      const file = joinPath(sourceDir, rel)
+      if (!(await pathExists(file))) {
+        console.warn('[主题管理器] 找不到主题资源', rel)
+        continue
+      }
+      bytes = await CTX.readFileBinary(file)
     }
-    const bytes = await CTX.readFileBinary(file)
     const parts = []
     for (let i = 0; i < bytes.length; i += 0x8000) {
       parts.push(String.fromCharCode(...bytes.subarray(i, i + 0x8000)))
@@ -466,6 +487,7 @@ function readCatalog(text) {
     if (!Array.isArray(palette) || palette.length !== 4) continue
     if (!palette.every(value => typeof value === 'string' && HEX.test(value))) continue
     entries[id] = { name, author, version, description, palette }
+    if (typeof item.category === 'string' && item.category.trim()) entries[id].category = item.category.trim()
   }
   if (!Object.keys(entries).length) throw new Error('主题库索引为空')
   return entries
@@ -488,6 +510,8 @@ function displayCss(css) {
   --chrome-bg:color-mix(in srgb,var(--fg) 7%,var(--bg));
   --chrome-panel-bg:color-mix(in srgb,var(--fg) 4%,var(--bg));
 }
+#app .container .editor-gutter { color:color-mix(in srgb,var(--fg) 72%,var(--bg)) !important }
+#app .container .editor-gutter .editor-line-number.active { color:var(--fg) !important }
 #app .library { --muted:color-mix(in srgb,var(--fg) 75%,var(--bg)); color:var(--fg) !important }
 #app .library :is(.lib-node, .lib-name, .lib-header, .lib-header *, .ol-item, .lib-ico),
 #app .ribbon :is(.ribbon-btn,.ribbon-lib-btn), #app .tabbar-row :is(.tabbar-tab, .filename, .window-btn) {
@@ -501,6 +525,7 @@ function displayCss(css) {
 #app .container.wysiwyg-v2, #app .container.wysiwyg-v2 #md-wysiwyg-root { background-color:var(--wysiwyg-bg) !important }
 #app .container .preview-body, #app .container.wysiwyg-v2 .ProseMirror { background-color:transparent !important }
 body.dark-mode .container .ProseMirror :is(p, span, li) { color:inherit !important }
+body.dark-mode .container :is(.preview, .ProseMirror) blockquote { color:var(--fg) !important; border-left-color:var(--accent) !important }
 body.dark-mode .container :is(.preview, .ProseMirror) pre { background-color:var(--code-bg) !important; color:var(--code-fg) !important }
 body.dark-mode .container :is(.preview, .ProseMirror) pre code { background-color:transparent !important; color:inherit !important }
 `
@@ -529,6 +554,7 @@ async function installTheme({ rawCss, manifest, sourceLabel, overwrite, sourceDi
     version: String(manifest?.version || meta.version || '0.0.1'),
     author: String(manifest?.author || meta.author || ''),
     description: String(manifest?.description || meta.description || ''),
+    category: String(manifest?.category || meta.category || (sourceLabel === 'custom' ? '自定义' : '')).trim(),
     main: 'style.css',
     source: sourceLabel || '',
     installedAt: new Date().toISOString(),
@@ -542,8 +568,8 @@ async function installTheme({ rawCss, manifest, sourceLabel, overwrite, sourceDi
     await CTX.writeTextFile(cssPath, css)
     await CTX.writeTextFile(jsonPath, JSON.stringify(finalManifest, null, 2))
     if (sourceDir) await copyThemeAssets(css, sourceDir, dir, previousAssets)
-    const { name, author, version, description, source, installedAt } = finalManifest
-    idx[id] = { name, author, version, description, source, installedAt, palette: themePalette(css) }
+    const { name, author, version, description, category, source, installedAt } = finalManifest
+    idx[id] = { name, author, version, description, category, source, installedAt, palette: themePalette(css) }
     await saveIndex(idx, id)
   } catch (error) {
     try {
@@ -628,13 +654,13 @@ async function installFromUrl(url) {
     if (!manifest || typeof manifest !== 'object') throw new Error('manifest 不是对象')
     const mainPath = manifest.main || 'style.css'
     const cssUrl = new URL(mainPath, url).href
-    const cssText = await fetchText(cssUrl)
-    return await installTheme({ rawCss: cssText, manifest, sourceLabel: 'url:' + url })
+    const rawCss = await inlineCssAssets(await fetchText(cssUrl), cssUrl)
+    return installTheme({ rawCss, manifest, sourceLabel: 'url:' + url })
   }
 
   // 否则当作 css 文件
-  const cssText = await fetchText(url)
-  return await installTheme({ rawCss: cssText, sourceLabel: 'url:' + url })
+  const rawCss = await inlineCssAssets(await fetchText(url), url)
+  return installTheme({ rawCss, sourceLabel: 'url:' + url })
 }
 
 async function installFromGithub(input) {
@@ -668,10 +694,11 @@ async function downloadGithubTheme(g, branches, path) {
     if (/\.json$/i.test(file)) {
       const manifest = JSON.parse(text)
       const entry = file.replace(/[^/]*$/, '') + (manifest.main || 'style.css')
-      const rawCss = await fetchText(rawUrl(g, entry, branch))
+      const url = rawUrl(g, entry, branch)
+      const rawCss = await inlineCssAssets(await fetchText(url), url)
       return { rawCss, manifest, sourceLabel }
     }
-    return { rawCss: text, sourceLabel }
+    return { rawCss: await inlineCssAssets(text, rawUrl(g, file, branch)), sourceLabel }
   }
   return null
 }
@@ -972,6 +999,8 @@ const CONTENT = '.container :is(.preview, .ProseMirror)'
 const AREAS = {
   read: { label: '阅读区', target: '.container:not(.wysiwyg-v2) .preview', clear: '.preview-body' },
   edit: { label: '源码编辑区', target: '.container .editor', border: '光标' },
+  gutter: { label: '源码行号', target: '.container .editor-gutter', border: '当前行',
+    clear: ':is(.editor-line-numbers, .editor-line-number)' },
   wysiwyg: { label: '所见即所得', target: '.container.wysiwyg-v2 #md-wysiwyg-root', clear: '.ProseMirror', border: '光标' },
   ribbon: { label: '左侧工具栏', target: '.ribbon', text: ':is(.ribbon-btn, .ribbon-lib-btn)' },
   side: { label: '文件侧栏', target: '.library', text: ':is(.lib-node, .lib-name, .lib-ico, .lib-header, .lib-header *)',
@@ -1053,7 +1082,9 @@ function customRules(areas) {
         ? ':is(.preview-body, .ProseMirror, p, li, p > span, li > span)' : '')
       if (text) rules.push(`${target} ${text} { color:${fg} !important; }`)
     }
-    if (border && area.border) {
+    if (border && key === 'gutter') {
+      rules.push(`${target} .editor-line-number.active { color:${border} !important; }`)
+    } else if (border && area.border) {
       const property = area.border === '光标' ? 'caret-color' : (key === 'quote' ? 'border-left-color' : 'border-color')
       declarations.push(property + ':' + border)
     }
@@ -1178,6 +1209,7 @@ svg { width:16px; height:16px; stroke:currentColor; stroke-width:1.65; stroke-li
   grid-template-rows:minmax(0,1fr);
   background:var(--bg); color:var(--fg) }
 .library { background:var(--chrome-panel-bg); border-right:1px solid var(--border); padding:11px 6px; overflow:auto; font-size:11px }
+.library,.preview,.editor,#md-wysiwyg-root { scrollbar-width:thin; scrollbar-color:color-mix(in srgb,var(--fg) 25%,transparent) transparent }
 .lib-header { padding:0 6px 9px; font-weight:650 }
 .lib-node,.ol-item { display:flex; align-items:center; gap:5px; padding:4px 6px; border-radius:4px; white-space:nowrap }
 .lib-node svg { width:12px; height:12px }
@@ -1186,8 +1218,13 @@ svg { width:16px; height:16px; stroke:currentColor; stroke-width:1.65; stroke-li
 .lib-outline b { padding:0 6px }
 .ol-item { font-size:10px }
 .ol-item + .ol-item { padding-left:15px }
-.preview,.editor,#md-wysiwyg-root { overflow:auto; min-width:0; height:100%; scrollbar-width:thin }
-.editor { padding:20px; background:var(--bg); color:var(--fg); white-space:pre-wrap; font:12px/1.95 Consolas,monospace }
+.preview,.editor,#md-wysiwyg-root { overflow:auto; min-width:0; height:100% }
+.editor-shell { min-width:0; min-height:0; overflow:auto; scrollbar-width:thin; display:grid;
+  grid-template-columns:32px minmax(0,1fr); font:12px/23px Consolas,monospace }
+.editor-gutter { background:var(--bg); color:color-mix(in srgb,var(--fg) 72%,var(--bg));
+  padding:14px 7px 28px 0; text-align:right; font-size:11px; user-select:none }
+.editor-line-number.active { color:var(--fg); font-weight:700 }
+.editor-shell .editor { height:auto; padding:14px 10px 28px; background:var(--bg); color:var(--fg); white-space:pre }
 .preview { background:var(--preview-bg) }
 #md-wysiwyg-root { background:var(--wysiwyg-bg) }
 .preview-body,.ProseMirror { min-height:100%; padding:18px clamp(12px,4.8%,32px) 24px; font-family:var(--font-body,inherit) }
@@ -1257,9 +1294,13 @@ th { background:var(--table-header-bg,var(--code-bg)); color:var(--table-header-
           <h5 data-area="h5">随身物品</h5><h6 data-area="h6">手记附录</h6>
         </article>
       </div>
-      <div class="editor" id="editor" data-area="edit" hidden># 湖畔手记
+      <div class="editor-shell" hidden>
+        <div class="editor-gutter" data-area="gutter"></div>
+        <div class="editor" id="editor" data-area="edit"># 湖畔手记
 
-清晨六点，**薄雾**刚刚散开。沿着[湖边的小径](./湖畔.md)往北走，水面映出了远山。
+清晨六点，**薄雾**刚刚散开。
+沿着[湖边的小径](./湖畔.md)往北走，
+水面映出了远山。
 
 > 坐在石阶上，等第一班渡船。
 
@@ -1270,6 +1311,7 @@ th { background:var(--table-header-bg,var(--code-bg)); color:var(--table-header-
 &#96;&#96;&#96;js
 const place = "北岸码头"
 &#96;&#96;&#96;</div>
+      </div>
       <div class="statusbar" data-area="status" hidden>行 1　列 1　·　86 字</div>
     </div>
   </main>
@@ -1284,13 +1326,14 @@ function showMode(doc, mode) {
   content.id = mode === 'wysiwyg' ? 'md-wysiwyg-root' : 'preview'
   content.dataset.area = mode === 'wysiwyg' ? 'wysiwyg' : 'read'
   content.firstElementChild.className = mode === 'wysiwyg' ? 'ProseMirror' : 'preview-body'
-  doc.querySelector('.editor').hidden = mode !== 'edit'
+  doc.querySelector('.editor-shell').hidden = mode !== 'edit'
   doc.querySelector('.statusbar').hidden = mode !== 'edit'
 }
 
 // 设置面板放在 Shadow DOM 内，防止正在使用的主题改写输入框和按钮。
 const PANEL_CSS = `
-:host { all:initial; position:fixed; inset:0; z-index:990000; color-scheme:light;
+/* FlyMD 的公告层为 999999，设置弹窗必须盖住公告，保证底部按钮可以点击。 */
+:host { all:initial; position:fixed; inset:0; z-index:1000000; color-scheme:light;
   --paper:#fff; --panel:#f1f5f6; --ink:#1d333f; --muted:#5c7080; --line:#d8e2e6;
   --primary:#096e68; --tint:#e2f3ef; --danger:#b8423d; --hover:#edf2f4;
   font:14px/1.5 "Segoe UI","Microsoft YaHei",system-ui,sans-serif; color:var(--ink); -webkit-app-region:no-drag }
@@ -1340,7 +1383,13 @@ nav button[aria-pressed=true]::after { content:""; background:currentColor; heig
 #browse { min-height:0; height:100%; display:flex; flex-direction:column }
 #browse .section { padding-bottom:12px; gap:12px }
 .search { position:relative; display:flex; align-items:center; min-width:0; flex:1 }
-#tone { width:auto; max-width:100px; padding:7px }
+#tone { width:auto; min-width:96px; padding:6px }
+#category { flex:1; padding:6px 8px }
+#filters { gap:7px }
+#useLibrary { color:var(--primary); border-color:var(--line) }
+.item .caption { color:var(--muted) }
+.item .series { color:var(--primary); font-size:11px }
+#browse .section { gap:9px }
 .search svg { position:absolute; left:11px; color:var(--muted) }
 .search input { padding-left:34px; background:var(--panel); border-color:transparent }
 #list { padding:0 10px 12px; flex:1; min-height:80px; overflow:auto; scrollbar-width:thin }
@@ -1405,6 +1454,21 @@ footer { padding:13px 20px; gap:8px; border-top:1px solid var(--line); justify-c
 #actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; justify-content:flex-end }
 #sources { display:flex }
 #location { font-size:12px; overflow-wrap:anywhere; color:var(--muted) }
+/* 适配桌面默认的 960×640 窗口，在选图后也能直接看到定位和透明度。 */
+@media(min-width:721px) and (max-height:730px) {
+  .dialog { height:96vh }
+  header { min-height:50px }
+  footer { min-height:54px; padding:8px 16px }
+  .pane { scrollbar-width:thin }
+  #preview { padding:12px 18px; gap:9px }
+  #info { min-height:44px; gap:2px }
+  #edit { padding:12px 16px; gap:8px }
+  #edit .control { gap:3px }
+  #edit .group { padding-top:8px; gap:6px }
+  #edit select,#name { padding-block:5px }
+  #edit #imagePick { padding:6px 8px }
+  #edit #imageOptions { gap:6px }
+}
 @media(max-width:900px) {
   .layout { grid-template-columns:300px minmax(0,1fr) }
   .section,#preview { padding:14px }
@@ -1461,7 +1525,7 @@ function icon(name) {
 }
 
 function options(values) {
-  return Object.entries(values).map(([key, label]) => `<option value="${key}">${escHtml(label)}</option>`).join('')
+  return Object.entries(values).map(([key, label]) => `<option value="${escHtml(key)}">${escHtml(label)}</option>`).join('')
 }
 
 function segments(values, attr) {
@@ -1489,7 +1553,10 @@ const PANEL_HTML = `
           <div class="section">
             <div class="row">
               <label class="search">${icon('search')}<input type="search" id="search" aria-label="搜索主题" placeholder="搜索名称、作者或 ID"></label>
-              <select id="tone" aria-label="筛选明暗"><option value="">全部</option><option value="light">浅色</option><option value="dark">深色</option></select>
+            </div>
+            <div class="row" id="filters">
+              <select id="category" aria-label="主题分类"><option value="">全部分类</option></select>
+              <select id="tone" aria-label="筛选明暗"><option value="">全部明暗</option><option value="light">浅色</option><option value="dark">深色</option></select>
             </div>
             <div class="row between"><small id="count"></small>
               <button class="flat" id="openLocal">${icon('folder')}<span>主题目录</span></button>
@@ -1542,6 +1609,7 @@ const PANEL_HTML = `
           <div class="row" id="pickers">
             <button id="folder">${icon('folder')}选择目录</button><button id="file">${icon('upload')}选择文件</button>
           </div>
+          <button id="useLibrary" hidden>${icon('folder')}设为默认本地主题库</button>
           <small id="sourceHelp"></small>
           <button id="install" class="primary">导入主题</button>
           <div class="group">
@@ -1595,7 +1663,8 @@ function sampleColors(doc, key) {
   paint(style.color)
   const fg = readHex()
   paint(bg)
-  paint(AREAS[key].border === '光标' ? style.caretColor : style.borderLeftColor)
+  if (key === 'gutter') paint(doc.defaultView.getComputedStyle(element.querySelector('.active')).color)
+  else paint(AREAS[key].border === '光标' ? style.caretColor : style.borderLeftColor)
   return { bg, fg, border: readHex() }
 }
 
@@ -1643,6 +1712,8 @@ async function renderSettingsPanel(entry = 'installed') {
   let libraryDir = ''
   let doc
   const libraryRepo = parseGithubInput(LIBRARY_REPO)
+  const recentPacks = new Set()
+  let savedLibraryDir = ''
 
   closeSettings = () => {
     sequence++
@@ -1654,6 +1725,7 @@ async function renderSettingsPanel(entry = 'installed') {
   }
   const frameReady = new Promise(resolve => frame.addEventListener('load', resolve, { once: true }))
   frame.srcdoc = PREVIEW_HTML
+  $('#loading').hidden = false
   document.body.appendChild(host)
 
   function feedback(message = '', error = false) {
@@ -1664,6 +1736,8 @@ async function renderSettingsPanel(entry = 'installed') {
   async function run(operation) {
     if (busy) return
     busy = true
+    // 桌面端文件和存储操作会跨进程，避免控件显示可点击但点击被忽略。
+    for (const button of all('header button')) button.disabled = true
     $('.layout').inert = true
     $('#actions').inert = true
     let stopped = false
@@ -1685,6 +1759,7 @@ async function renderSettingsPanel(entry = 'installed') {
       feedback(error.message || String(error), true)
     } finally {
       busy = false
+      for (const button of all('header button')) button.disabled = false
       $('.layout').inert = false
       $('#actions').inert = false
       $('#stop').hidden = true
@@ -1707,7 +1782,7 @@ async function renderSettingsPanel(entry = 'installed') {
     const name = draft ? $('#name').value.trim() || '未命名主题' : current?.name || DEFAULT_LABEL
     const meta = current?.meta || {}
     const description = draft ? '基于 ' + draft.baseName + ' · 点击预览中的位置即可编辑对应区域' :
-      [meta.description || (current?.id ? current.id : '沿用 FlyMD 的外观和排版偏好'),
+      [meta.category, meta.description || (current?.id ? current.id : '沿用 FlyMD 的外观和排版偏好'),
         meta.version && 'v' + meta.version, meta.author].filter(Boolean).join(' · ')
     const colors = draft ? Object.values(sample || sampleColors(doc, area)).slice(0, AREAS[area].border ? 3 : 2) : paletteOf(meta)
     $('#info').innerHTML = `<div class="row between"><h3 class="ellipsis">${escHtml(name)}</h3>
@@ -1723,7 +1798,7 @@ async function renderSettingsPanel(entry = 'installed') {
       html += button('save', '保存并应用', 'primary', 'check')
     } else if (page === 'library' && current?.pack) {
       html = button('custom', '基于此主题定制', '', 'edit') +
-        button('install', idx[current.meta.id] ? '重新安装' : '安装主题', 'primary', 'add')
+        button('install', idx[current.meta.id || current.id] ? '重新安装' : '安装主题', 'primary', 'add')
     } else if (page === 'installed' && current) {
       if (current.id) html += button('open', '目录', 'flat', 'folder') + button('delete', '删除', 'flat danger', 'trash')
       if (!current.failed) {
@@ -1736,25 +1811,64 @@ async function renderSettingsPanel(entry = 'installed') {
     $('#actions').innerHTML = html
   }
 
+  /** 分类来自清单，不认识的新分类也可以直接显示。老主题保持可用。 */
+  function fillCategories(records) {
+    const counts = new Map()
+    for (const meta of Object.values(records)) {
+      const name = String(meta.category || '其他')
+      counts.set(name, (counts.get(name) || 0) + 1)
+    }
+    const select = $('#category')
+    const previous = select.value
+    select.replaceChildren(new Option('全部分类', ''))
+    for (const [name, count] of counts) select.add(new Option(name + ' · ' + count, name))
+    if (counts.has(previous)) select.value = previous
+    select.hidden = !counts.size || (counts.size === 1 && counts.has('其他'))
+  }
+
+  /** 筛选后只保留匹配的预览，避免当前卡片和将要安装的主题不同。 */
+  function filterList() {
+    renderList()
+    if (page === 'library' && !library) return
+    const list = $('#list')
+    const first = list.querySelector('[data-id]')
+    list.scrollTop = 0
+    if (!first) {
+      sequence++
+      current = null
+      $('#info').replaceChildren()
+      $('#actions').replaceChildren()
+      $('#loading').textContent = '暂无符合条件的主题'
+      $('#loading').hidden = false
+      feedback()
+    } else if (!list.querySelector('[aria-pressed=true]')) {
+      void selectTheme(first.dataset.id || null)
+    }
+  }
+
+
   function renderList() {
     const online = page === 'library'
     const records = online ? library || {} : { '': { name: DEFAULT_LABEL, description: '跟随应用设置' }, ...idx }
     const query = $('#search').value.trim().toLowerCase()
+    const category = $('#category').value
     const tone = $('#tone').value
     const matched = Object.entries(records).filter(([id, item]) => {
+      const section = item.category || (id ? '其他' : '默认')
+      if (category && section !== category) return false
       if (tone) {
         const bg = item.palette?.[0]
         if (!bg || !HEX.test(bg)) return false
         const isDark = contrast(bg, '#ffffff') > contrast(bg, '#000000')
         if ((tone === 'dark') !== isDark) return false
       }
-      return [id, item.name, item.author, item.description].join(' ').toLowerCase().includes(query)
+      return [id, item.name, item.author, item.description, section].join(' ').toLowerCase().includes(query)
     })
+    const filtered = query || tone || category
     $('#count').textContent = (online ? (libraryDir ? '本地主题库' : '在线主题库') : '已安装') + ' · ' +
-      (query || tone ? matched.length + ' 项匹配' : Object.keys(online ? records : idx).length + ' 个主题')
+      (filtered ? matched.length + ' 项匹配' : Object.keys(online ? records : idx).length + ' 个主题')
     $('#openLocal span').textContent = online ? (libraryDir ? '在线主题库' : '本地主题库') : '主题目录'
     $('#hintText').textContent = online ? (libraryDir ? basename(libraryDir) : LIBRARY_REPO) : '想试试其他配色？'
-    const filtered = query || tone
     $('#quick').textContent = online ? (library ? (filtered ? '安装筛选结果' : '全部安装') : '重试') : '浏览主题库'
     $('#quick').disabled = !!(online && library && !matched.length)
     const list = $('#list')
@@ -1764,14 +1878,15 @@ async function renderSettingsPanel(entry = 'installed') {
       const checked = online ? !!idx[meta.id || id] : (id || null) === cachedCurrentId
       const detail = [meta.author, meta.version && 'v' + meta.version].filter(Boolean).join(' · ')
       const caption = checked ? (online ? '已安装' : '正在使用') : meta.description || detail || id
+      const series = meta.category && !category ? `<span class="series">${escHtml(meta.category)} · </span>` : ''
       return `<button class="item" data-id="${escHtml(id)}" aria-pressed="${!!current && current.id === (id || null)}">
         <span class="sample" style="background:${bg};color:${fg};--swatch:${accent}">Aa</span>
-        <span style="min-width:0"><strong>${escHtml(meta.name || id)}</strong><small>${escHtml(caption)}</small></span>
+        <span style="min-width:0"><strong>${escHtml(meta.name || id)}</strong><small class="caption">${series}${escHtml(caption)}</small></span>
         ${checked ? icon('check') : ''}</button>`
     }).join('')
     if (restoreFocus) list.querySelector('[aria-pressed=true]')?.focus({ preventScroll: true })
     if (!matched.length) {
-      const message = query || tone ? '没有匹配的主题，试试其他关键词。' : '点击「本地主题库」可浏览下载好的主题目录。'
+      const message = filtered ? '没有匹配的主题，试试其他关键词。' : '点击「本地主题库」可浏览下载好的主题目录。'
       list.innerHTML = '<div class="empty">' + message + '</div>'
     }
   }
@@ -1789,6 +1904,31 @@ async function renderSettingsPanel(entry = 'installed') {
     doc.querySelector('article').parentElement.scrollTop = 0
   }
 
+  /** 在当前主题库中复用预览和安装的下载，失败后允许再次点选重试。本地文件每次重新读取。 */
+  async function readLibraryPack(id) {
+    const meta = library[id]
+    if (meta.file) return readLocalPack(meta.file)
+    if (!meta.download) meta.download = downloadGithubTheme(libraryRepo, ['main'], id)
+    const pending = meta.download
+    try {
+      const pack = await pending
+      if (!pack) throw new Error('未找到该主题，请刷新后重试')
+      // 图集内联后有数 MB，连续翻看整库只保留最近四份，防止窗口内存随主题数量增长。
+      recentPacks.delete(meta)
+      recentPacks.add(meta)
+      if (recentPacks.size > 4) {
+        const oldest = recentPacks.values().next().value
+        recentPacks.delete(oldest)
+        delete oldest.download
+      }
+      return pack
+    } catch (error) {
+      if (pending === meta.download) delete meta.download
+      throw error
+    }
+  }
+
+
   /** 选中只改变小窗，慢速返回的网络请求不能覆盖后来选中的主题。 */
   async function selectTheme(id) {
     const ticket = ++sequence
@@ -1803,12 +1943,12 @@ async function renderSettingsPanel(entry = 'installed') {
     try {
       let css = ''
       if (online) {
-        const pack = meta.file ? await readLocalPack(meta.file) : await downloadGithubTheme(libraryRepo, ['main'], id)
-        if (!pack) throw new Error('未找到该主题，请刷新后重试')
+        const pack = await readLibraryPack(id)
         css = pack.sourceDir ? await inlineCssAssets(pack.rawCss, pack.sourceDir) : pack.rawCss
         if (ticket !== sequence) return
         const { name, author, version, description } = pack.manifest || parseCssMeta(css)
-        Object.assign(meta, { name, author, version, description, palette: themePalette(css) })
+        const category = pack.manifest?.category || meta.category
+        Object.assign(meta, { id: pack.manifest?.id || id, name, author, version, description, category, palette: themePalette(css) })
         current.name = meta.name || id
         current.pack = pack
       } else if (id) {
@@ -1838,7 +1978,9 @@ async function renderSettingsPanel(entry = 'installed') {
     const ticket = ++sequence
     current = null
     library = null
+    recentPacks.clear()
     libraryDir = dir
+    fillCategories({})
     $('#actions').replaceChildren()
     $('#info').replaceChildren()
     $('#loading').hidden = false
@@ -1885,8 +2027,11 @@ async function renderSettingsPanel(entry = 'installed') {
       }
       if (ticket !== sequence) return
       library = entries
+      fillCategories(entries)
       renderList()
-      await selectTheme(Object.keys(library)[0])
+      const first = $('#list [data-id]')
+      if (first) await selectTheme(first.dataset.id)
+      else filterList()
     } catch (error) {
       if (ticket !== sequence) return
       $('#loading').textContent = '暂时无法打开主题库'
@@ -1925,7 +2070,6 @@ async function renderSettingsPanel(entry = 'installed') {
     $('#compare').setAttribute('aria-pressed', String(original))
     $('#compare').textContent = original ? '返回草稿' : '对照原样'
   }
-
 
   function updateDraft(imagesChanged = false) {
     compare(false)
@@ -1984,7 +2128,7 @@ async function renderSettingsPanel(entry = 'installed') {
   function selectArea(key, scroll = true) {
     area = key
     if (Object.hasOwn(MODES, key)) switchMode(key)
-    else if (key === 'status') switchMode('edit')
+    else if (key === 'status' || key === 'gutter') switchMode('edit')
     else if (mode === 'edit' && AREAS[key].target.startsWith(CONTENT)) switchMode('read')
     fillArea()
     if (scroll) doc.querySelector('[data-area="' + key + '"]')?.scrollIntoView({ block: 'nearest' })
@@ -2024,15 +2168,15 @@ async function renderSettingsPanel(entry = 'installed') {
     const [label, placeholder, help] = {
       github: ['仓库或目录链接', LIBRARY_REPO + '/nord', '支持 owner/repo、owner/repo/子目录@分支、GitHub 目录链接和单文件链接。'],
       url: ['主题链接', 'https://example.com/theme.json', '粘贴 theme.json 或 CSS 文件的完整地址。'],
-      local: ['文件或目录路径', '选择或粘贴本地绝对路径', '支持 CSS、theme.json、主题文件夹或包含多个主题的目录。'],
+      local: ['文件或目录路径', '选择或粘贴本地绝对路径', '选择 CSS 或主题目录可直接导入。选择完整主题库目录后，可将它设为默认，按需浏览和安装。'],
     }[source]
     for (const el of all('[data-source]')) el.setAttribute('aria-pressed', String(el.dataset.source === source))
     $('#sourceLabel').textContent = label
     $('#sourceHelp').textContent = help
-    $('#pickers').hidden = source !== 'local'
+    $('#pickers').hidden = $('#useLibrary').hidden = source !== 'local'
     $('#path').placeholder = placeholder
     $('#path').value = ''
-    $('#location').textContent = THEMES_ROOT
+    $('#location').textContent = '主题目录：' + THEMES_ROOT + (savedLibraryDir ? '　默认主题库：' + savedLibraryDir : '')
     feedback()
   }
 
@@ -2044,10 +2188,14 @@ async function renderSettingsPanel(entry = 'installed') {
       current = { id: null, name: DEFAULT_LABEL, css: '', meta: {} }
       $('#loading').hidden = true
     }
+    const backToLibrary = next === 'library' && page === 'custom' && current?.pack && library
     sequence++
     page = next
-    $('#search').value = ''
-    $('#tone').value = ''
+    if (next !== 'custom' && !backToLibrary) {
+      $('#category').value = ''
+      $('#search').value = ''
+      $('#tone').value = ''
+    }
     $('#browse').hidden = page !== 'installed' && page !== 'library'
     $('#edit').hidden = page !== 'custom'
     $('#import').hidden = page !== 'import'
@@ -2064,7 +2212,13 @@ async function renderSettingsPanel(entry = 'installed') {
     dirty = false
     doc.body.removeAttribute('data-pick')
     $('#actions').replaceChildren()
-    if (page === 'library') return browseLibrary(libraryDir)
+    if (page === 'library') {
+      if (!backToLibrary) return browseLibrary(libraryDir)
+      renderList()
+      await selectTheme(current.id)
+      $('#list [aria-pressed=true]')?.scrollIntoView({ block: 'nearest' })
+      return
+    }
     if (page === 'import') {
       setSource(source)
       current = { id: null, name: DEFAULT_LABEL, css: '', meta: {} }
@@ -2077,6 +2231,7 @@ async function renderSettingsPanel(entry = 'installed') {
     if (!host.isConnected || page !== 'installed') return
     // 旧索引没有色样。只在本窗口按需读取一次，不向旧索引写入数据。
     for (const [key, item] of Object.entries(idx)) {
+      if (!item.category && item.source === 'custom') item.category = '自定义'
       if (item.palette) continue
       if (!localColors.has(key)) {
         try {
@@ -2089,6 +2244,7 @@ async function renderSettingsPanel(entry = 'installed') {
       if (!host.isConnected || page !== 'installed') return
       item.palette = localColors.get(key)
     }
+    fillCategories(idx)
     renderList()
     await selectTheme(id && idx[id] ? id : null)
     $('#list [aria-pressed=true]')?.scrollIntoView({ block: 'nearest' })
@@ -2123,7 +2279,7 @@ async function renderSettingsPanel(entry = 'installed') {
 
   async function doAction(action) {
     if (action === 'custom') return switchPage('custom')
-    if (action === 'cancel') return switchPage('installed', current.pack ? cachedCurrentId : current.id)
+    if (action === 'cancel') return switchPage(current.pack ? 'library' : 'installed', current.id)
     if (action === 'copy' || action === 'save') return saveDraft(action === 'copy')
     if (action === 'open') return openFolder(buildThemeDir(current.id))
     if (action === 'install') return finishInstall(await installTheme(current.pack))
@@ -2154,6 +2310,12 @@ async function renderSettingsPanel(entry = 'installed') {
     await frameReady
     if (!host.isConnected) return
     doc = frame.contentDocument
+    const localRoot = await context.storage.get(STORAGE_KEY_LIBRARY)
+    if (!host.isConnected) return
+    if (typeof localRoot === 'string' && localRoot.trim()) {
+      savedLibraryDir = localRoot.trim()
+      libraryDir = savedLibraryDir
+    }
     doc.body.classList.toggle('dark-mode', dark)
     doc.body.classList.toggle('light-mode', !dark)
     const hostContainer = document.querySelector('#app .container')
@@ -2165,6 +2327,10 @@ async function renderSettingsPanel(entry = 'installed') {
       const value = document.body.style.getPropertyValue(key)
       if (value) doc.documentElement.style.setProperty(key, value)
     }
+    // 行号数量跟随固定的示例文本，不访问宿主中的笔记。
+    const lines = doc.querySelector('.editor').textContent.split('\n')
+    doc.querySelector('.editor-gutter').innerHTML = lines.map((_, index) =>
+      `<div class="editor-line-number${index === 0 ? ' active' : ''}">${index + 1}</div>`).join('')
     switchMode('read')
     $('#area').innerHTML = options(Object.fromEntries(Object.entries(AREAS).map(([key, item]) => [key, item.label])))
     $('#close').onclick = requestClose
@@ -2206,8 +2372,9 @@ async function renderSettingsPanel(entry = 'installed') {
       switchMode(el.dataset.mode)
       if (draft) selectArea(mode)
     }
-    $('#search').oninput = renderList
-    $('#tone').onchange = renderList
+    $('#search').oninput = filterList
+    $('#tone').onchange = filterList
+    $('#category').onchange = filterList
     $('#list').onclick = event => {
       const item = event.target.closest('[data-id]')
       if (item) void selectTheme(item.dataset.id || null)
@@ -2219,7 +2386,7 @@ async function renderSettingsPanel(entry = 'installed') {
     $('#openLocal').onclick = async () => {
       if (page === 'installed') return run(() => openFolder(THEMES_ROOT))
       try {
-        const dir = libraryDir ? '' : await pickThemePath(true)
+        const dir = libraryDir ? '' : savedLibraryDir || await pickThemePath(true)
         if (dir != null && page === 'library') {
           $('#search').value = ''
           $('#tone').value = ''
@@ -2233,7 +2400,7 @@ async function renderSettingsPanel(entry = 'installed') {
       if (page === 'installed') return switchPage('library')
       if (!library) return browseLibrary(libraryDir)
       void run(async () => {
-        const install = id => libraryDir ? installFromLocal(library[id].file) : installGithubTheme(libraryRepo, ['main'], id)
+        const install = async id => installTheme(await readLibraryPack(id))
         feedback('正在安装主题库…')
         const ids = all('#list [data-id]').map(item => item.dataset.id)
         const result = await installBatch(ids, install, id => library[id].name)
@@ -2315,6 +2482,19 @@ async function renderSettingsPanel(entry = 'installed') {
       if (path) $('#path').value = path
     })
     $('#openRoot').onclick = () => run(() => openFolder(THEMES_ROOT))
+    $('#useLibrary').onclick = () => run(async () => {
+      const dir = $('#path').value.trim()
+      if (!dir) throw new Error('请选择主题库的根目录')
+      const file = joinPath(dir, 'catalog.json')
+      if (!(await pathExists(file))) throw new Error('请选择含 catalog.json 的主题库目录。单个主题请使用导入。')
+      readCatalog(await readText(file))
+      await context.storage.set(STORAGE_KEY_LIBRARY, dir)
+      if (await context.storage.get(STORAGE_KEY_LIBRARY) !== dir) throw new Error('未能保存本地主题库路径')
+      savedLibraryDir = dir
+      libraryDir = dir
+      console.info('[主题管理器] 已选择默认本地主题库', basename(dir))
+      await switchPage('library')
+    })
     $('#install').onclick = () => run(async () => {
       const value = $('#path').value.trim()
       if (!value) throw new Error('请填写' + $('#sourceLabel').textContent)
@@ -2324,6 +2504,7 @@ async function renderSettingsPanel(entry = 'installed') {
     })
     $('#path').onkeydown = event => { if (event.key === 'Enter' && !event.isComposing) $('#install').click() }
 
+    if (entry !== 'installed' && entry !== 'custom') idx = await loadIndex()
     if (['url', 'github', 'local'].includes(entry)) {
       source = entry
       await switchPage('import')

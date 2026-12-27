@@ -132,6 +132,81 @@ test('索引仅保留色样和展示字段，不允许从在线目录指定本�
   assert.deepEqual(plugin.readCatalog(JSON.stringify(data)), { first: item })
 })
 
+test('源码行号、当前行与编辑器可独立设置，保存和再编辑均保留三种行号颜色', () => {
+  const gutter = { bg: '#e9dfcd', fg: '#795537', border: '#983810' }
+  const edit = { fg: '#273a51', border: '#157a6e' }
+  const css = plugin.makeCustomCss('', '默认', { edit, gutter })
+  assert.match(css, /\.editor-gutter \{ background-color:#e9dfcd .*color:#795537 !important/)
+  assert.match(css, /\.editor-gutter \.editor-line-number\.active \{ color:#983810 !important/)
+  assert.match(css, /\.editor \{ color:#273a51 !important; caret-color:#157a6e !important/)
+  assert.deepEqual(plugin.parseCustomCss(css).areas, { edit, gutter })
+})
+
+test('主题下载超时提供重试提示，失败后可以重新加载', async t => {
+  const { ctx } = await setup(t)
+  const repo = plugin.parseGithubInput('owner/repo')
+  ctx.http = { fetch: async (url, options) => {
+    assert.ok(options.signal instanceof AbortSignal)
+    throw new DOMException('请求超时', 'TimeoutError')
+  } }
+  await assert.rejects(plugin.downloadGithubTheme(repo, ['main'], 'theme.css'), /下载超时/)
+  ctx.http.fetch = async () => new Response(theme.rawCss)
+  assert.equal((await plugin.downloadGithubTheme(repo, ['main'], 'theme.css')).rawCss, theme.rawCss)
+})
+
+test('在线资源按 CSS 所在子目录下载一次，安装后断网也能使用，分类随主题保留', async t => {
+  const { ctx, files, db, nodes } = await setup(t)
+  const urls = []
+  ctx.http = { fetch: async url => {
+    urls.push(url)
+    if (url.endsWith('/theme.json')) {
+      return new Response(JSON.stringify({ id: 'gala', name: '春晚', main: 'art/style.css', category: '新春特辑' }))
+    }
+    if (url.endsWith('.css')) {
+      return new Response('h1{background:url("./灯 笼.png")}h2{background-image:url("./灯 笼.png")}')
+    }
+    return new Response(Uint8Array.of(1, 2, 3))
+  } }
+  const pack = await plugin.downloadGithubTheme(plugin.parseGithubInput('test/list/gala'), ['main'], 'gala')
+  assert.equal(urls.length, 3)
+  assert.equal(decodeURIComponent(urls.at(-1)), 'https://raw.githubusercontent.com/test/list/main/gala/art/灯 笼.png')
+  await plugin.installTheme(pack)
+  ctx.http.fetch = async () => { throw new Error('离线') }
+  await plugin.applyThemeById('gala')
+  assert.equal(db.themesIndex.gala.category, '新春特辑')
+  assert.equal(JSON.parse(files.get(root + '/gala/theme.json')).category, '新春特辑')
+  assert.equal([...nodes.values()][0].textContent.match(/data:image\/png;base64,AQID/g).length, 2)
+})
+
+test('网络主题的图片越界、缺失或过大时阻止残缺安装', async t => {
+  const { ctx, db } = await setup(t)
+  const repo = plugin.parseGithubInput('test/list')
+  let rel = '../outside.png'
+  let status = 404
+  const urls = []
+  ctx.http = { fetch: async url => {
+    urls.push(url)
+    if (url.endsWith('.css')) return new Response('h1{background:url("' + rel + '")}')
+    return new Response('x', { status, headers: { 'Content-Length': '30000000' } })
+  } }
+  await assert.rejects(plugin.downloadGithubTheme(repo, ['main'], 'style.css'), /路径无效/)
+  assert.equal(urls.length, 1)
+  rel = 'poster.png'
+  await assert.rejects(plugin.downloadGithubTheme(repo, ['main'], 'style.css'), /404/)
+  status = 200
+  await assert.rejects(plugin.downloadGithubTheme(repo, ['main'], 'style.css'), /24 MB/)
+  assert.equal(db.themesIndex, undefined)
+})
+
+test('新版主题索引读入分类，老版索引仍可用', () => {
+  const meta = { name: '海棠', version: '1', author: '测试', description: '浅色', palette: Array(4).fill('#aabbcc') }
+  const input = { old: meta, flower: { ...meta, category: '二十四节气' }, invalid: { ...meta, category: [] } }
+  const result = plugin.readCatalog(JSON.stringify(input))
+  assert.deepEqual(result.old, meta)
+  assert.equal(result.flower.category, '二十四节气')
+  assert.equal(result.invalid.category, undefined)
+})
+
 test('安装、切换、重启、卸载和菜单同步，不改写原主题', async t => {
   const { ctx, db, files, nodes, getMenu } = await setup(t)
   const children = getMenu().children

@@ -52,6 +52,7 @@ flyMD 的可改样式分两层，作用力一样大但**升级风险不同**：
 | `@name` | 显示名 | 使用 `@id` |
 | `@version` | 版本号 | `0.0.1` |
 | `@author` | 作者 | 空 |
+| `@category` | 在管理器中筛选主题的分类，主题包也可在 `theme.json` 中设置 `category` | 其他 |
 | `@description` | 一句话描述 | 空 |
 
 只解析开头 4096 个字符内连续的 `/* @key value */` 注释。
@@ -837,7 +838,7 @@ starry-night/
 
 ### 9.4 注意事项
 
-1. **仅本地安装支持资源拷贝**——从 URL 或 GitHub 安装时只下载 CSS 和 theme.json，不会下载图片资源
+1. 从 0.3.0 起，URL 和 GitHub 导入会下载样式直接引用的包内相对资源并内联，累计上限为 24 MB。缺失或超出限制时会报错。文件夹导入会保留相对资源的目录结构。
 2. CSS 引用的 `images/sub/deep.png` 等嵌套路径会保留目录结构
 3. 小窗禁用远程资源，正式应用后外部字体和图片的显示取决于宿主与网络环境
 4. **base64 内联仍可用**——`url(data:image/svg+xml;base64,...)` 适合小图标，无需额外文件
@@ -914,6 +915,8 @@ body .titlebar {
 6. 在主题描述里写"基于 flyMD vX.Y.Z 测试"，方便用户判断兼容性
 
 ---
+
+大图集转为 data URL 后可能超过 WebView 自定义属性的长度限制。请用一个合并选择器直接声明 `background-image: url("./scene.png")`，再给各区域分别设置 `background-size` 和 `background-position`。
 
 ## 12. 发布主题
 

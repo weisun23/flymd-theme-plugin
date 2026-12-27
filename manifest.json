@@ -1,13 +1,13 @@
 {
   "id": "theme-manager",
   "name": "主题管理器",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "author": "sunwei",
-  "description": "浏览和导入主题，分区设置文字、底色和背景图片。在小窗中实时预览阅读、源码和所见三种模式，保存或导出自己的主题。",
+  "description": "按分类、明暗和关键词浏览在线或本地主题库。支持插画主题、24 个区域的配色与背景图片、三种写作模式实时预览和主题导出。",
   "i18n": {
     "en": {
       "name": "Theme Manager",
-      "description": "Browse and import themes, customize colors and images by region, preview all three writing modes, and export your theme."
+      "description": "Browse online and local collections by category, customize 24 regions, preview themes in three writing modes, and export your own."
     }
   },
   "homepage": "https://github.com/weisun23/flymd-theme-plugin",
