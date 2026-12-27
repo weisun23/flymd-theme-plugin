@@ -2,9 +2,9 @@
 
 本文档面向**主题作者**。如果你只想安装别人写好的主题，看 [README](../README.md) 即可。
 
-主题在 flyMD 里就是一段 **全局 CSS**。本插件（theme-manager）把这段 CSS 注入到 `document.head` 的一个 `<style id="flymd-theme-plugin-injected">` 标签里，优先级高于 flyMD 的内置样式。**你写的规则可以覆盖任何视觉**——内容区、代码块、顶栏、侧栏、状态栏、对话框，全都行。
+主题是一段应用到 flyMD 的 CSS。插件把它写入 `document.head` 下的 `<style id="flymd-theme-plugin-injected">`。具体效果取决于选择器、行内样式和 `!important` 的优先级。编辑区、阅读区和所见区可分别设置。
 
-> 本插件**不调用** flyMD 的 `flymdTheme.registerTypography / registerMdStyle` API（那两个 API 的 ID 是固定枚举），而是走全局 CSS 注入路径，因此你完全自由。
+小窗用隔离的示例文档预览。保存自定义主题时，插件把基础样式、区域设置注释和图片变量写入同一个 CSS 文件。请保留 `/* flymd-theme-base */` 和 `/* @flymd-custom ... */`，以便再次编辑。可参考 [云间书房](../examples/cloud-study.css)。
 
 ---
 
@@ -14,7 +14,7 @@ flyMD 的可改样式分两层，作用力一样大但**升级风险不同**：
 
 | 等级 | 范围 | 风险 |
 |------|------|------|
-| **稳定 API** | plugin.md 明确暴露的 CSS 变量和选择器 | flyMD 承诺保持，主题不会因升级 break |
+| **稳定 API** | plugin.md 明确暴露的 CSS 变量和选择器 | 优先使用，升级后仍应回归验证 |
 | **扩展（实测）** | 从 flyMD 主程序源码扫出来的内部 class 和变量 | 没有稳定承诺，flyMD 大版本可能改名 |
 
 下文每节会标 **🟢 稳定 API** 或 **🟡 扩展**。
@@ -54,7 +54,7 @@ flyMD 的可改样式分两层，作用力一样大但**升级风险不同**：
 | `@author` | 作者 | 空 |
 | `@description` | 一句话描述 | 空 |
 
-只解析文件**头部 4 KB** 内的 `/* @key value */` 注释。
+只解析开头 4096 个字符内连续的 `/* @key value */` 注释。
 
 ### 1.2 主题包（含 `theme.json`）
 
@@ -62,7 +62,7 @@ flyMD 的可改样式分两层，作用力一样大但**升级风险不同**：
 my-theme/
 ├─ theme.json       ← 元数据（必需）
 ├─ style.css        ← 实际样式（main 字段指向）
-├─ images/          ← 可选：背景图、图标等（安装时自动递归拷贝）
+├─ images/          ← 可选：背景图、图标等（按样式引用复制）
 ├─ icons/           ← 可选：SVG 图标
 └─ fonts/           ← 可选：自定义字体文件
 ```
@@ -95,9 +95,9 @@ my-theme/
 
 | 模式 | 作用域选择器 | 背景变量 | 内容容器 |
 |------|------------|---------|---------|
-| 源码（编辑） | `.container` | `--bg` | CodeMirror 编辑器 |
+| 源码（编辑） | `.container` | `--bg` | `textarea.editor` |
 | 阅读 | `.container .preview` | `--preview-bg` | `.preview-body` |
-| 所见即所得 | `.container.wysiwyg-v2` | `--wysiwyg-bg` | `.ProseMirror`（Milkdown） |
+| 所见即所得 | `.container.wysiwyg-v2` | `--wysiwyg-bg` | `#md-wysiwyg-root .ProseMirror` |
 
 ### 2.2 Typography（排版）class（🟢 稳定 API）
 
@@ -143,21 +143,21 @@ flyMD 通过两条路径切换暗/浅色：
 ```css
 /* 系统暗色 */
 @media (prefers-color-scheme: dark) {
-  .container { --bg: #1a1033; }
+  body:not(.light-mode) .container { --bg: #1a1033 !important; }
 }
 
 /* 手动强制暗色（覆盖系统浅色偏好） */
-body.dark-mode .container { --bg: #1a1033; }
+body.dark-mode .container { --bg: #1a1033 !important; }
 
 /* 手动强制浅色（覆盖系统暗色偏好） */
-body.light-mode .container { --bg: #fdf6ec; }
+body.light-mode .container { --bg: #fdf6ec !important; }
 ```
 
 ---
 
 ## 3. CSS 变量完整清单
 
-flyMD 的 CSS 变量都定义在 `:root`，主题里**用 `.container { --xxx: ... }` 覆盖**即可（不要用 `:root` 覆盖，作用域过大可能影响应用 chrome）。
+多数颜色变量从 `:root` 继承。先在 `.container` 内限定范围。flyMD 1.4.5 会把 `--bg`、`--preview-bg` 和 `--wysiwyg-bg` 写到容器的行内样式里。需要覆盖时，在对应区域显式声明 `!important`。所见区的文字在深色模式下也有独立规则，测试时请同时查看 `.ProseMirror` 与段落、标题的计算样式。
 
 ### 3.1 内容区颜色（🟢 稳定 API）
 
@@ -320,7 +320,7 @@ flyMD 的 CSS 变量都定义在 `:root`，主题里**用 `.container { --xxx: .
 
 ## 5. 应用 chrome 选择器（🟡 扩展）
 
-下面这些是 flyMD v1.3.x 主程序源码里实际存在的 class。**没有稳定承诺**——升级可能改名——但实测可改，可以用来定制整个应用的视觉风格。
+本节保留 v1.3.x 的历史选择器。v1.4.5 中主要界面可从 `#app .ribbon`、`.tabbar-row`、`.container .library`、`.lib-outline`、`.statusbar` 和 `#md-wysiwyg-root` 定位。内部类名可能随版本调整。
 
 > ⚠️ **写 chrome 样式必读：优先级问题**
 >
@@ -483,7 +483,7 @@ flyMD 的 CSS 变量都定义在 `:root`，主题里**用 `.container { --xxx: .
 
 ## 6. 代码块深度定制（🟡 扩展）
 
-简单主题用 §3.2 的代码块变量（`--c-key / --c-str / ...`）就够了——它们会同时影响阅读模式和所见模式。但如果你想做**精细的代码高亮**（区分 `function name` 和 `type name` 颜色，或者给注释加斜体），就要直接覆盖 highlight.js 的 token class。
+简单主题用 `3.2 的代码块变量（`--c-key / --c-str / ...`）就够了——它们会同时影响阅读模式和所见模式。但如果你想做**精细的代码高亮**（区分 `function name` 和 `type name` 颜色，或者给注释加斜体），就要直接覆盖 highlight.js 的 token class。
 
 ### 6.1 阅读模式的代码块结构
 
@@ -760,13 +760,13 @@ KaTeX 内部有 100+ 子 class（`.katex .mord`、`.katex .mfrac` 等），主�
 }
 ```
 
-把这段保存为 `minty.css`，在 flyMD 顶栏「主题 → 来自本地目录/文件...」选中即可。
+把这段保存为 `minty.css`，在 flyMD 顶栏「主题 → 来自本地目录/文件…」选中即可。
 
 ---
 
 ## 9. 本地资源文件支持（图片、字体、图标）
 
-从本地目录安装主题时，theme-manager 会**自动递归拷贝**目录中的所有资源文件到主题目录。支持的文件类型：
+从本地目录或文件安装时，插件只复制 CSS 中直接引用的包内图片、字体和图标。入口文件与资源路径都应相对当前目录，不能用 `..` 向上跳转。
 
 | 类型 | 扩展名 |
 |------|--------|
@@ -775,7 +775,7 @@ KaTeX 内部有 100+ 子 class（`.katex .mord`、`.katex .mfrac` 等），主�
 
 ### 9.1 CSS 中引用本地资源
 
-在 CSS 中使用**相对路径** `url()` 引用资源文件。注入时插件会自动将相对路径转换为 Tauri 可识别的绝对 asset URL：
+用相对路径引用资源。路径含空格时请加引号，例如 `url("./images/my photo.png")`。
 
 ```css
 /* 背景图片 */
@@ -824,24 +824,22 @@ starry-night/
 
 ### 9.3 URL 转换规则
 
-theme-manager 在主题应用时，会把 CSS 里的相对 `url()` 路径**转换为 blob URL**（通过 `URL.createObjectURL` 把磁盘文件读成内存对象）。这样可以绕过 Tauri asset scope 限制和文件协议跨域限制，所有 webview 都能稳定加载本地资源。
+插件读取相对路径对应的图片或字体，转换为 `data:` 地址后在小窗或主界面使用。导出与另存副本时会包含已读到的本地资源。
 
 | CSS 中写的 | 转换行为 |
 |-----------|---------|
-| `url(./images/bg.png)` | ✅ 读盘 → blob → `url(blob:https://...)` |
+| `url(./images/bg.png)` | ✅ 读盘后转换为 `data:image/png;base64,...` |
 | `url(images/bg.png)` | ✅ 转换（无 `./` 前缀也行） |
-| `url(../shared/x.png)` | ❌ 不转换（不能往上跳出主题目录） |
+| `url(../shared/x.png)` | ❌ 拒绝越出主题目录的路径 |
 | `url(https://example.com/bg.png)` | ❌ 不转换（外部 URL 保持原样） |
 | `url(data:image/png;base64,...)` | ❌ 不转换（data URI 保持原样） |
 | `url(blob:...)` | ❌ 不转换（已经是 blob 直接保留） |
 
-> 切换主题时上一份 blob URL 会被 `URL.revokeObjectURL` 回收，不会有内存泄漏。
-
 ### 9.4 注意事项
 
 1. **仅本地安装支持资源拷贝**——从 URL 或 GitHub 安装时只下载 CSS 和 theme.json，不会下载图片资源
-2. **子目录递归拷贝**——`images/sub/deep.png` 这样的嵌套路径也会被正确拷贝和引用
-3. **外部字体仍可用**——`@import url('https://fonts.googleapis.com/...')` 或 HTTPS `src` 不受影响
+2. CSS 引用的 `images/sub/deep.png` 等嵌套路径会保留目录结构
+3. 小窗禁用远程资源，正式应用后外部字体和图片的显示取决于宿主与网络环境
 4. **base64 内联仍可用**——`url(data:image/svg+xml;base64,...)` 适合小图标，无需额外文件
 
 ---
@@ -924,7 +922,7 @@ body .titlebar {
 仓库根目录放 `theme.json` + `style.css`（或 `theme.css`），别人就能用：
 
 ```
-flyMD 顶栏 → 主题 → 来自 GitHub...
+flyMD 顶栏 → 主题 → 来自 GitHub…
 输入：your-name/your-theme-repo
 ```
 
@@ -935,7 +933,7 @@ flyMD 顶栏 → 主题 → 来自 GitHub...
 把 `.css` 或 `theme.json` 挂在任意 HTTPS 站点：
 
 ```
-flyMD 顶栏 → 主题 → 来自 URL...
+flyMD 顶栏 → 主题 → 来自 URL…
 输入：https://example.com/my-theme.css
 ```
 
@@ -960,7 +958,7 @@ flyMD 顶栏 → 主题 → 来自 URL...
 - 本仓库示例主题：
   - `examples/peach-oolong/` — 主题包基础示范（含 `theme.json` + `style.css`）
 - flyMD 主程序源码（用于查 🟡 扩展选择器）：<https://github.com/flyhunterl/flymd/blob/main/src/style.css>
-- [highlight.js 官方 token CSS class 列表](https://github.com/highlightjs/highlight.js/blob/main/docs/css-classes-reference.rst)（远比 §6.3 完整，flyMD 不一定都用得上）
+- [highlight.js 官方 token CSS class 列表](https://github.com/highlightjs/highlight.js/blob/main/docs/css-classes-reference.rst)（远比 `6.3 完整，flyMD 不一定都用得上）
 - [Milkdown 文档](https://milkdown.dev/docs)（所见模式编辑器内核）
 
 ---

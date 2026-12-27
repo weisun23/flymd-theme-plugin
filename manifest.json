@@ -1,13 +1,13 @@
 {
   "id": "theme-manager",
   "name": "主题管理器",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "sunwei",
-  "description": "从 URL、GitHub 仓库或本地文件导入主题，安装到 flymd 数据目录，并通过下拉菜单切换生效。",
+  "description": "浏览和导入主题，分区设置文字、底色和背景图片。在小窗中实时预览阅读、源码和所见三种模式，保存或导出自己的主题。",
   "i18n": {
     "en": {
       "name": "Theme Manager",
-      "description": "Import themes from URL, GitHub or local files; install to flymd data dir and switch via menu."
+      "description": "Browse and import themes, customize colors and images by region, preview all three writing modes, and export your theme."
     }
   },
   "homepage": "https://github.com/weisun23/flymd-theme-plugin",

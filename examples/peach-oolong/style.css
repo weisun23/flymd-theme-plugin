@@ -1,8 +1,20 @@
-/* peach-oolong: 暖色调浅色主题 */
+/* @id peach-oolong */
+/* @name 蜜桃乌龙 */
+/* @author flymd-theme-plugin */
+/* @version 1.1.0 */
+/* @description 暖色调浅色主题，适合长时间阅读 */
 
 .container {
-  --bg: #fff7f0;
-  --fg: #4a2c2a;
+  --bg: #fff7f0 !important;
+  --fg: #4a2c2a !important;
+  --muted: #885a4c;
+  --accent: #c2410c;
+  --accent-hover: #9a3412;
+  --accent-light: #f4a26130;
+  --border: #edc6aa;
+  --table-border: #efc8ad;
+  --table-header-bg: #ffe8d6;
+  --table-header-fg: #4a2c2a;
   --code-bg: #ffe8d6;
   --code-border: #f4a261;
   --code-fg: #4a2c2a;
@@ -14,33 +26,34 @@
 }
 
 .container .preview {
-  --preview-bg: #fdf6ec;
+  --preview-bg: #fdf6ec !important;
 }
 
 .container.wysiwyg-v2 {
-  --wysiwyg-bg: #fdf6ec;
+  --wysiwyg-bg: #fdf6ec !important;
 }
 
 .container .preview h1,
 .container.wysiwyg-v2 .ProseMirror h1 {
-  color: #c2410c;
+  color: #c2410c !important;
   border-bottom-color: rgba(194, 65, 12, 0.2);
 }
 
 .container .preview h2,
 .container.wysiwyg-v2 .ProseMirror h2 {
-  color: #ea580c;
+  color: #ea580c !important;
 }
 
-.container .preview blockquote {
-  border-left-color: #f4a261;
-  background: rgba(244, 162, 97, 0.1);
-  color: #5a3a32;
+.container .preview blockquote,
+.container.wysiwyg-v2 .ProseMirror blockquote {
+  border-left-color: #f4a261 !important;
+  background: rgba(244, 162, 97, 0.1) !important;
+  color: #5a3a32 !important;
 }
 
 .container .preview a,
 .container.wysiwyg-v2 .ProseMirror a {
-  color: #c2410c;
+  color: #c2410c !important;
   text-decoration-color: rgba(194, 65, 12, 0.3);
 }
 
@@ -51,5 +64,5 @@
 
 .container .preview table th,
 .container.wysiwyg-v2 .ProseMirror table th {
-  background: #ffe8d6;
+  background: #ffe8d6 !important;
 }
