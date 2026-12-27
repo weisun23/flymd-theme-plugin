@@ -957,7 +957,7 @@ flyMD 顶栏 → 主题 → 来自 URL…
 
 ## 14. 参考资料
 
-- [flyMD 官方插件 API 文档](../.docs/plugin.md#主题扩展theme)（含 `flymdTheme` 全局对象）
+- [flyMD 官方插件 API 文档](https://github.com/flyhunterl/flymd/blob/main/plugin.md#主题扩展theme)（含 `flymdTheme` 全局对象）
 - 本仓库示例主题：
   - `examples/peach-oolong/` — 主题包基础示范（含 `theme.json` + `style.css`）
 - flyMD 主程序源码（用于查 🟡 扩展选择器）：<https://github.com/flyhunterl/flymd/blob/main/src/style.css>
